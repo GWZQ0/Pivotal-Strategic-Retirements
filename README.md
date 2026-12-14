@@ -6,7 +6,7 @@ Curry, Todd A., and Mark S. Hurwitz. 2016a. “Replication Data for: Strategic R
   Appointmentmodel.do
 Pivotality Variable:
   pivotalityvariable.xlsx
-R Script:
+R Script: finalRscript
 
 3. Software
   R version: 4.6.1 (2026-06-24)
