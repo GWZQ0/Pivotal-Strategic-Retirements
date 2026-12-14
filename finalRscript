@@ -1,0 +1,232 @@
+#1. Packages
+# Install if needed: install.packages(c("readxl", "dplyr", "survival", "ggplot2"))
+library(readxl)
+library(dplyr)
+library(survival)
+library(ggplot2)
+
+# 2. Load and prepare data
+d <- read_excel("pivotalityvariable.xlsx", sheet = "Data")
+
+# Rename Curry and Hurwitz's survival-time columns for simpler coding in R
+d <- d %>%
+  rename(t0 = `_t0`, t_end = `_t`, event = departure) %>%
+  mutate(across(c(pivotal, ideoagree, event, t0, t_end, stcode, syscode,
+                  age, sex, minority, termlen, salary, workload),
+                as.numeric))
+
+# Rescale two large variables so the models run smoothly
+d$salary10k   <- d$salary / 10000             # salary in $10,000s
+d$work1k      <- d$workload / 1000            # workload in 1,000s of cases
+d$constrained <- as.integer(d$syscode == 2)   # 1 = Missouri Plan state
+
+# State codes used in the data
+state_names <- c(`5` = "ME", `6` = "NJ", `7` = "SC", `8` = "VA",
+                 `9` = "NE", `10` = "IA", `13` = "KS", `14` = "OK")
+
+#3. Data checks
+stopifnot(nrow(d) == 1565)              # justice-years
+stopifnot(sum(d$event) == 84)           # retirements
+stopifnot(sum(is.na(d$pivotal)) == 0)   # no missing pivotal values
+stopifnot(sum(d$pivotal) == 348)        # pivotal justice-years
+tapply(d$pivotal, d$stcode, sum)        # pivotal rows by state code
+
+# 4. Main models
+# Cox models with left truncation and right censoring; standard errors clustered on state.
+
+# Baseline: one agreement effect for all seats
+model_baseline <- coxph(Surv(t0, t_end, event) ~
+                          termlen + sex + minority + age +
+                          ideoagree + work1k + salary10k,
+                        data = d, cluster = stcode)
+
+# H1:
+# The row ideoagree:pivotal is the H1 test.
+model_h1 <- coxph(Surv(t0, t_end, event) ~
+                    termlen + sex + minority + age +
+                    ideoagree + pivotal + ideoagree:pivotal +
+                    work1k + salary10k,
+                  data = d, cluster = stcode)
+summary(model_h1)
+
+# H2:
+# The row ideoagree:pivotal:constrained is the H2 test.
+model_h2 <- coxph(Surv(t0, t_end, event) ~
+                    termlen + sex + minority + age + work1k + salary10k +
+                    ideoagree * pivotal * constrained,
+                  data = d, cluster = stcode)
+summary(model_h2)
+
+# Hazard ratios with 95% intervals
+hr_table <- function(m) round(exp(cbind(HR = coef(m), confint(m))), 2)
+hr_table(model_baseline)
+hr_table(model_h1)
+
+# Agreement effect in pivotal seats = agreement + agreement:pivotal
+# (the interval uses the covariance of the two coefficients)
+b <- coef(model_h1); V <- vcov(model_h1)
+i <- c("ideoagree", "ideoagree:pivotal")
+est <- sum(b[i]); se <- sqrt(sum(V[i, i]))
+round(exp(c(HR = est, lower = est - 1.96 * se, upper = est + 1.96 * se)), 2)
+
+#5. Robustness checks
+
+# (a) H1 with Curry and Hurwitz's tenure terms
+# tt(x) lets the effect of x change with time on the bench.
+model_h1_robustness <- coxph(Surv(t0, t_end, event) ~
+                               termlen + sex + minority +
+                               age + ideoagree + pivotal + ideoagree:pivotal +
+                               work1k + salary10k +
+                               tt(age) + tt(ideoagree) + tt(work1k) + tt(salary10k),
+                             data = d, tt = function(x, t, ...) x * t,
+                             cluster = stcode)
+summary(model_h1_robustness)
+
+# Baseline with the same tenure terms
+model_baseline_tenure <- coxph(Surv(t0, t_end, event) ~
+                                 termlen + sex + minority +
+                                 age + ideoagree + work1k + salary10k +
+                                 tt(age) + tt(ideoagree) + tt(work1k) + tt(salary10k),
+                               data = d, tt = function(x, t, ...) x * t,
+                               cluster = stcode)
+summary(model_baseline_tenure)
+
+# (b) H1, dropping one state at a time
+loo_h1 <- do.call(rbind, lapply(sort(unique(d$stcode)), function(s) {
+  m <- coxph(Surv(t0, t_end, event) ~ termlen + sex + minority + age +
+               ideoagree + pivotal + ideoagree:pivotal + work1k + salary10k,
+             data = filter(d, stcode != s), cluster = stcode)
+  ci <- summary(m)$conf.int["ideoagree:pivotal", ]
+  pv <- summary(m)$coefficients["ideoagree:pivotal", "Pr(>|z|)"]
+  data.frame(dropped = state_names[as.character(s)],
+             HR = ci["exp(coef)"], lo = ci["lower .95"],
+             hi = ci["upper .95"], p = pv)
+}))
+rownames(loo_h1) <- NULL
+print(loo_h1)
+
+# (c) Iowa's court shrank from 9 to 7 by attrition, so two retirements (Harris 1999, McGiverin 2000) are censored
+d_iowa <- d %>%
+  mutate(event = ifelse((lastname == "Harris"    & year == 1999 & stcode == 10) |
+                          (lastname == "McGiverin" & year == 2000 & stcode == 10),
+                        0, event))
+model_h1_iowa <- coxph(Surv(t0, t_end, event) ~
+                         termlen + sex + minority + age +
+                         ideoagree + pivotal + ideoagree:pivotal +
+                         work1k + salary10k,
+                       data = d_iowa, cluster = stcode)
+summary(model_h1_iowa)
+
+# (d) Uhlenhopp's duration is inconsistent in 1980 (joined 1970); drop him
+d_no_uhlenhopp <- filter(d, lastname != "Uhlenhopp")
+model_h1_uhlenhopp <- coxph(Surv(t0, t_end, event) ~
+                              termlen + sex + minority + age +
+                              ideoagree + pivotal + ideoagree:pivotal +
+                              work1k + salary10k,
+                            data = d_no_uhlenhopp, cluster = stcode)
+summary(model_h1_uhlenhopp)
+
+# (e) The same checks for H2
+fit_h2 <- function(dat) {
+  m <- coxph(Surv(t0, t_end, event) ~ termlen + sex + minority + age +
+               work1k + salary10k + ideoagree * pivotal * constrained,
+             data = dat, cluster = stcode)
+  term <- "ideoagree:pivotal:constrained"
+  ci <- summary(m)$conf.int
+  pv <- summary(m)$coefficients
+  data.frame(HR = ci[term, "exp(coef)"], lo = ci[term, "lower .95"],
+             hi = ci[term, "upper .95"], p = pv[term, "Pr(>|z|)"])
+}
+
+loo_h2 <- do.call(rbind, lapply(sort(unique(d$stcode)), function(s) {
+  out <- tryCatch(fit_h2(filter(d, stcode != s)),
+                  error = function(e) data.frame(HR = NA, lo = NA, hi = NA, p = NA))
+  cbind(dropped = state_names[as.character(s)], out)
+}))
+rownames(loo_h2) <- NULL
+print(loo_h2)
+
+fit_h2(d_iowa)           # Iowa retirements censored
+fit_h2(d_no_uhlenhopp)   # Uhlenhopp dropped
+
+# (f) Curry and Hurwitz's published specification
+# Stata: stcox termlen sex minority, tvc(age ideoagree workload salary)
+#        texp(_t) vce(cluster stcode)
+# Age, agreement, workload and salary enter only as interactions with time
+# (no main effects); Stata's default tie method is Breslow.
+model_replication <- coxph(Surv(t0, t_end, event) ~ termlen + sex + minority +
+                             tt(age) + tt(ideoagree) + tt(work1k) + tt(salary10k),
+                           data = d, tt = function(x, t, ...) x * t,
+                           cluster = stcode, ties = "breslow")
+summary(model_replication)
+
+#6. Figures
+
+# Figure 1: raw retirement rates (unadjusted)
+rates <- d %>%
+  mutate(agree  = ifelse(ideoagree == 1, "Same party as appointer", "Different party"),
+         seat   = ifelse(pivotal == 1, "Pivotal seat", "Non-pivotal seat"),
+         system = ifelse(constrained == 1,
+                         "Missouri Plan (appointer constrained)",
+                         "Appointer chooses freely")) %>%
+  group_by(system, seat, agree) %>%
+  summarise(years = n(), events = sum(event),
+            rate = 100 * events / years, .groups = "drop")
+
+print(rates)   # check: events sum to 84, years sum to 1565
+
+fig1 <- ggplot(rates, aes(x = seat, y = rate, fill = agree)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  geom_text(aes(label = paste0(round(rate, 1), "\n(", events, "/", years, ")")),
+            position = position_dodge(width = 0.8), vjust = -0.3, size = 3) +
+  facet_wrap(~ system) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.2))) +
+  labs(x = NULL,
+       y = "Retirements per 100 justice-years\n(approximate % chance of retiring in a year)",
+       fill = NULL,
+       caption = "Labels: rate (retirements / justice-years). Unadjusted for age and other controls.") +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+fig1
+ggsave("fig1_raw_rates.png", fig1, width = 8, height = 5, dpi = 300)
+
+# Figure 2: forest plot of hazard ratios
+get_hr <- function(m, term, label, model) {
+  s <- summary(m)$conf.int
+  data.frame(label = label, model = model,
+             HR = s[term, "exp(coef)"], lo = s[term, "lower .95"],
+             hi = s[term, "upper .95"])
+}
+
+# Pivotal-seat row (combined effect, computed above)
+piv_row <- data.frame(label = "Agreement effect, pivotal seats (model_h1)",
+                      model = "model_h1", HR = exp(est),
+                      lo = exp(est - 1.96 * se), hi = exp(est + 1.96 * se))
+
+forest <- rbind(
+  get_hr(model_baseline, "ideoagree",
+         "Agreement effect, all seats (model_baseline)", "model_baseline"),
+  get_hr(model_h1, "ideoagree",
+         "Agreement effect, non-pivotal seats (model_h1)", "model_h1"),
+  piv_row,
+  get_hr(model_h1, "ideoagree:pivotal",
+         "Pivotal ÷ non-pivotal ratio (model_h1, H1 test)", "model_h1"),
+  get_hr(model_h2, "ideoagree:pivotal:constrained",
+         "Missouri Plan ÷ free-appointer pivotal ratio (model_h2, H2 test)", "model_h2")
+)
+forest$label <- factor(forest$label, levels = rev(forest$label))
+
+fig2 <- ggplot(forest, aes(x = HR, y = label, colour = model)) +
+  geom_vline(xintercept = 1, linetype = "dashed") +
+  geom_pointrange(aes(xmin = lo, xmax = hi)) +
+  geom_text(aes(label = sprintf("%.2f (%.2f to %.2f)", HR, lo, hi)),
+            vjust = -1, size = 3, show.legend = FALSE) +
+  scale_x_log10(breaks = c(0.01, 0.1, 0.5, 1, 2, 5, 25)) +
+  labs(x = "Hazard ratio (log scale), 95% CI", y = NULL, colour = NULL,
+       caption = paste("The pivotal ÷ non-pivotal row is the interaction: the ratio of the agreement effects in pivotal and non-pivotal seats.",
+                       "Standard errors clustered on 8 states; intervals are likely too narrow.",
+                       sep = "\n")) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+fig2
+ggsave("fig2_forest.png", fig2, width = 10, height = 5, dpi = 300)
