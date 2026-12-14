@@ -1,13 +1,17 @@
 # Pivotal-Strategic-Retirements
 Strategic Retirement When It Counts: An Empirical Analysis of the Interaction Between Pivotality and Departure on U.S. State Supreme Courts
 1. Files:
+Curry, Todd A., and Mark S. Hurwitz. 2016a. “Replication Data for: Strategic Retirements of Elected and Appointed Justices: A Hazard Model Approach.” Data set. Harvard Dataverse. https://doi.org/10.7910/dvn/88fiar.
   Appointmentdata.dta
   Appointmentmodel.do
+Pivotality Variable:
   pivotalityvariable.xlsx
-2. Software
+R Script:
+
+3. Software
   R version: 4.6.1 (2026-06-24)
   Packages: survival 3.8.13, readxl 1.6.0, dplyr 1.2.1, ggplot 4.0.5
-3. How to run:
+4. How to run:
 - Place all files and data in a single folder
 - In R, set the working directory to the folder
 - Open the coding script and run it from top to bottom
